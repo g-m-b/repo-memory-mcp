@@ -1,0 +1,38 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>repomem</title>
+<link rel=stylesheet href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.0.6/css/pico.min.css">
+<style>
+main{max-width:1100px}
+.mem{margin:0 0 1rem;padding:1rem 1.25rem}
+.mem[data-status=stale]{border-left:4px solid #e0a800}
+.mem[data-status=rejected]{opacity:.5}
+.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.spread{justify-content:space-between}
+.badge{font-size:.75rem;padding:.1rem .55rem;border-radius:1rem;background:var(--pico-secondary-background);color:var(--pico-secondary-inverse);white-space:nowrap}
+.k-gotcha{background:#c0392b}.k-convention{background:#2e7d32}.k-architecture{background:#1565c0}.k-location{background:#6a1b9a}
+.s-stale{background:#e0a800;color:#000}.s-rejected{background:#777}
+.mem p{margin:.6rem 0}
+.meta{font-size:.8rem;color:var(--pico-muted-color)}
+code{font-size:.75rem}
+form{display:inline;margin:0}
+button,[role=button]{padding:.2rem .7rem;font-size:.8rem;margin:0;width:auto}
+textarea{font-size:.9rem;margin:.5rem 0}
+details.edit summary{font-size:.8rem}
+.stats .badge{font-size:.85rem;padding:.25rem .8rem}
+.filters{display:grid;grid-template-columns:1fr 12rem;gap:.75rem;margin:1rem 0}
+.filters *{margin:0}
+@media(max-width:600px){.filters{grid-template-columns:1fr}}
+</style>
+<main class=container>
+<div class="row spread"><h1 style="margin:0">repomem</h1><div class="row stats">{{STATS}}</div></div>
+<p class=meta>Shared, code-anchored memory written by your coding agents. Stale = the anchored code changed since it was saved.</p>
+<div class=filters><input type=search id=q placeholder="Filter memories, anchors, agents…">
+<select id=st><option value="">All statuses</option><option>active</option><option>stale</option><option>rejected</option></select></div>
+{{BODY}}
+</main>
+<script>
+const q=document.getElementById('q'), st=document.getElementById('st');
+function f(){const t=q.value.toLowerCase(), s=st.value;
+ document.querySelectorAll('.mem').forEach(m=>m.hidden=!(m.textContent.toLowerCase().includes(t)&&(!s||m.dataset.status===s)));}
+q.oninput=st.onchange=f;
+</script></html>

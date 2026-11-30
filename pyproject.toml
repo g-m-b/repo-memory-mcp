@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repo-memory-mcp"
+version = "0.2.0"
+description = "Shared, code-anchored repo memory for any coding agent (Claude Code, GitHub Copilot, Cursor) over MCP"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=2.3",
+    "tree-sitter-language-pack>=1.28",
+]
+
+[project.scripts]
+repomem = "repomem.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/g-m-b/repo-memory-mcp"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+repomem = ["templates/*.html"]

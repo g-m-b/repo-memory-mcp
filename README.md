@@ -48,7 +48,7 @@ flowchart LR
 2. **Remember.** Agents save non-obvious facts tied to code. An exact duplicate adds a vote instead. A near-duplicate on the same symbol is refused, and the agent is shown the existing memory so it can merge into it.
 3. **Update.** An agent that finds a memory incomplete or wrong rewrites it with `update_memory`, and the editor is recorded.
 4. **Making agents actually use it:**
-   - `repomem.py export` writes a short rules block into `AGENTS.md` and `CLAUDE.md`, which agents read on their own. Agents then call `recall_memory` with no prompting.
+   - `repomem export` writes a short rules block into `AGENTS.md` and `CLAUDE.md`, which agents read on their own. Agents then call `recall_memory` with no prompting.
    - A **Stop hook** stops an agent from finishing once and asks it to save or merge what it learned. It works for both Claude Code and Copilot CLI.
 
 ### Symbol anchors
@@ -72,11 +72,11 @@ Tree-sitter grammars come from [`tree-sitter-language-pack`](https://pypi.org/pr
 ```sh
 git clone https://github.com/g-m-b/repo-memory-mcp.git
 cd repo-memory-mcp
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python test_repomem.py && .venv/bin/python test_e2e_mcp.py
+python3 -m venv .venv && .venv/bin/pip install -e .     # installs the `repomem` command into .venv/bin
+.venv/bin/python tests/test_core.py && .venv/bin/python tests/test_e2e_mcp.py
 ```
 
-Below, `REPOMEM` stands for the absolute path of your clone, for example `~/repo-memory-mcp`.
+Below, `REPOMEM` stands for the absolute path of your clone, for example `~/repo-memory-mcp`. The server command is `REPOMEM/.venv/bin/repomem serve`.
 
 ### Connect your agents
 
@@ -84,12 +84,12 @@ The server treats its working directory as the repo. Each client starts it insid
 
 **Claude Code** (all projects):
 ```sh
-claude mcp add -s user repomem -- $REPOMEM/.venv/bin/python $REPOMEM/repomem.py serve
+claude mcp add -s user repomem -- $REPOMEM/.venv/bin/repomem serve
 ```
 
 **GitHub Copilot CLI**:
 ```sh
-copilot mcp add repomem -- $REPOMEM/.venv/bin/python $REPOMEM/repomem.py serve
+copilot mcp add repomem -- $REPOMEM/.venv/bin/repomem serve
 ```
 
 **VS Code Copilot Chat**: put this in `.vscode/mcp.json` in your project, then use Chat in **Agent** mode.
@@ -98,8 +98,8 @@ copilot mcp add repomem -- $REPOMEM/.venv/bin/python $REPOMEM/repomem.py serve
   "servers": {
     "repomem": {
       "type": "stdio",
-      "command": "REPOMEM/.venv/bin/python",
-      "args": ["REPOMEM/repomem.py", "serve"],
+      "command": "REPOMEM/.venv/bin/repomem",
+      "args": ["serve"],
       "env": { "REPOMEM_REPO": "${workspaceFolder}" }
     }
   }
@@ -111,7 +111,7 @@ copilot mcp add repomem -- $REPOMEM/.venv/bin/python $REPOMEM/repomem.py serve
 ### Make agents use it without being asked
 
 ```sh
-python repomem.py export /path/to/your/project   # writes the rules into AGENTS.md + CLAUDE.md
+repomem export /path/to/your/project   # writes the rules into AGENTS.md + CLAUDE.md
 ```
 
 Re-run it any time. It only rewrites its own `<!-- repomem:start/end -->` block. `AGENTS.md` also gets a snapshot of current memories, for agents that don't support MCP.
@@ -148,16 +148,16 @@ Re-run it any time. It only rewrites its own `<!-- repomem:start/end -->` block.
 
 | Command | |
 |---|---|
-| `repomem.py serve` | MCP stdio server |
-| `repomem.py dashboard [port]` | Review UI at `http://127.0.0.1:8765` |
-| `repomem.py import <repo>` | Seed memories from bullet points in `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md` and `.cursor/rules/` |
-| `repomem.py export <repo>` | Write rules (plus a snapshot) into `AGENTS.md` and `CLAUDE.md` |
+| `repomem serve` | MCP stdio server |
+| `repomem dashboard [port]` | Review UI at `http://127.0.0.1:8765` |
+| `repomem import [repo]` | Seed memories from bullet points in `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md` and `.cursor/rules/` |
+| `repomem export [repo]` | Write rules (plus a snapshot) into `AGENTS.md` and `CLAUDE.md` |
 
 Environment variables: `REPOMEM_DB` (default `~/.repomem/mem.db`) and `REPOMEM_REPO` (default: the working directory).
 
 ## Dashboard
 
-`python repomem.py dashboard`. It's built on the standard library plus [Pico.css](https://picocss.com), with no build step.
+`repomem dashboard`. It's built on the standard library plus [Pico.css](https://picocss.com), with no build step.
 
 - Counts of active, stale and rejected memories, plus instant search and a status filter.
 - Per memory: **confirm**, **reject**, **delete** and **edit**. Edits are attributed to `dashboard`.
@@ -213,11 +213,21 @@ The screenshot at the top of this page: Claude recalls #10 (written by Copilot),
 ## Project layout
 
 ```
-repomem.py            MCP server, store, anchors and staleness, import/export, dashboard  (~400 lines)
-hooks/stop_save.py    Stop hook for Claude Code and Copilot CLI
-test_repomem.py       core behaviour checks (plain asserts, no framework)
-test_e2e_mcp.py       starts the real server over stdio and drives it with the MCP client
+src/repomem/
+  __main__.py         CLI: serve | dashboard | import | export   (the `repomem` command)
+  server.py           MCP server and its five tools
+  store.py            SQLite store: remember / recall / update / status, staleness refresh
+  anchors.py          path::Symbol resolution and hashing (Python ast + tree-sitter)
+  agent_files.py      import from / export to AGENTS.md, CLAUDE.md, Copilot and Cursor rules
+  dashboard.py        local review UI (stdlib http.server)
+  templates/          dashboard.html (Pico.css)
+hooks/
+  stop_save.py        Stop hook for Claude Code and Copilot CLI (stdlib only, runs with any python3)
+tests/
+  test_core.py        behaviour checks (plain asserts, no framework)
+  test_e2e_mcp.py     starts `repomem serve` over stdio and drives it with the real MCP client
 docs/screenshots/     screenshots of the test runs above
+pyproject.toml        package metadata, dependencies, `repomem` entry point
 ```
 
 ## Limitations

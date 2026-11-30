@@ -1,2 +1,0 @@
-mcp>=2.3
-tree-sitter-language-pack>=1.28
