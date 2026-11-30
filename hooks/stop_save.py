@@ -17,7 +17,7 @@ The forced extra turn must never cost the user their answer:
     every message) the agent ends with one short line. An empty final turn would make Copilot print
     "No response was returned".
 """
-import json, os, re, sqlite3, subprocess, sys
+import hashlib, json, os, re, sqlite3, subprocess, sys
 from pathlib import Path
 
 DB = Path(os.environ.get("REPOMEM_DB", Path.home() / ".repomem" / "mem.db"))
@@ -29,17 +29,17 @@ END_HEADLESS = ("This is a non-interactive run and the caller only receives your
                 "saving (or deciding nothing needs saving) your final message must repeat your previous "
                 "complete answer verbatim, with nothing added about memory.")
 # Actual tool CALLS only. Transcripts also list available tools (Copilot's tool baseline has
-# {"name":"repomem-update_memory"}), which must not count as "already saved".
-#   Claude Code tool_use:      "name":"mcp__repomem__update_memory","input":{...}
-#   Copilot CLI tool execution: "toolName":"repomem-update_memory"
-SAVED = re.compile(r'"name":\s*"mcp__repomem__(?:remember|update)_memory",\s*"input"'
-                   r'|"toolName":\s*"repomem-(?:remember|update)_memory"')
+# {"name":"repomem-update_memory"}), which must not count as "already saved". Any server name works
+# (users may register repomem as e.g. "memory"):
+#   Claude Code tool_use:      "name":"mcp__<server>__update_memory","input":{...}
+#   Copilot CLI tool execution: "toolName":"<server>-update_memory"
+SAVED = re.compile(r'"name":\s*"mcp__[^"]+__(?:remember|update)_memory",\s*"input"'
+                   r'|"toolName":\s*"[^"]+-(?:remember|update)_memory"')
 
 
 def already_saved(transcript):
-    try:
-        with open(transcript, errors="replace") as f:
-            return any(SAVED.search(line) for line in f)
+    try:  # whole text, so a pretty-printed (multi-line) record still matches
+        return bool(SAVED.search(Path(transcript).read_text(errors="replace")))
     except (OSError, TypeError):
         return False
 
@@ -88,11 +88,14 @@ def main():
         tracked = sqlite3.connect(DB).execute("SELECT 1 FROM memories WHERE repo=? LIMIT 1", (repo,)).fetchone()
     except Exception:
         tracked = None
-    marker = DB.parent / "stop-hook" / sid
-    if not tracked or marker.exists() or already_saved(ev.get("transcript_path") or ev.get("transcriptPath")):
+    marker = DB.parent / "stop-hook" / hashlib.sha256(str(sid).encode()).hexdigest()  # sid may contain "../"
+    if not tracked or already_saved(ev.get("transcript_path") or ev.get("transcriptPath")):
         return
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.touch()
+    try:  # O_EXCL: atomic "first stop of this session", even if two hook processes race
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return
     print(json.dumps({"decision": "block", "reason": SAVE + (END_HEADLESS if prints_only_last_message() else END_INTERACTIVE)}))
 
 

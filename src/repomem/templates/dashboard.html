@@ -35,4 +35,5 @@ const q=document.getElementById('q'), st=document.getElementById('st');
 function f(){const t=q.value.toLowerCase(), s=st.value;
  document.querySelectorAll('.mem').forEach(m=>m.hidden=!(m.textContent.toLowerCase().includes(t)&&(!s||m.dataset.status===s)));}
 q.oninput=st.onchange=f;
+document.querySelectorAll('form[data-confirm]').forEach(fm=>fm.onsubmit=()=>confirm(fm.dataset.confirm));
 </script></html>

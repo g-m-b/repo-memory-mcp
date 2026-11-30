@@ -11,6 +11,7 @@ from .store import db, delete_repo, refresh, set_status, update
 
 TEMPLATE = (Path(__file__).parent / "templates" / "dashboard.html").read_text()
 ACTIONS = {"confirm": "active", "reject": "rejected", "delete": "deleted"}
+MAX_BODY = 1 << 20  # form posts are tiny; refuse anything bigger before reading it
 
 
 def esc(v):
@@ -19,7 +20,9 @@ def esc(v):
 
 def _btn(action, label=None, cls="outline", confirm=None, **fields):
     hidden = "".join(f"<input type=hidden name={k} value='{esc(v)}'>" for k, v in fields.items())
-    guard = f" onsubmit=\"return confirm('{esc(confirm)}')\"" if confirm else ""
+    # Confirmation text goes in a data- attribute (HTML context only) and is read by JS in the
+    # template; putting it inside an inline onsubmit string would let a quote in a repo path break out.
+    guard = f" data-confirm='{esc(confirm)}'" if confirm else ""
     return f"<form method=post action=/{action}{guard}>{hidden}<button class='{cls}'>{label or action}</button></form>"
 
 
@@ -60,27 +63,55 @@ def render():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _local_only(self):
+        """Refuse anything not addressed to this loopback server. Checking Host blocks DNS rebinding
+        (evil.example re-resolved to 127.0.0.1 sends Host: evil.example); Origin blocks cross-site POSTs."""
+        port = self.server.server_address[1]
+        allowed = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        if self.headers.get("Host") not in allowed:
+            self._send(403, "forbidden host")
+            return False
+        origin = self.headers.get("Origin")
+        if self.command == "POST" and origin and origin not in {f"http://{h}" for h in allowed}:
+            self._send(403, "cross-origin request refused")
+            return False
+        return True
+
     def do_GET(self):
-        self._send(200, render())
+        if self._local_only():
+            self._send(200, render())
 
     def do_POST(self):
-        origin = self.headers.get("Origin")
-        if origin and origin.split("//")[-1] != self.headers.get("Host"):
-            return self._send(403, "cross-origin request refused")
-        length = int(self.headers.get("Content-Length", 0))
-        form = {k: v[0] for k, v in parse_qs(self.rfile.read(length).decode()).items()}
+        # Read the body before any early reply: closing a socket with unread data makes the OS
+        # send a TCP reset, so the client would see "connection reset" instead of our 403.
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = -1
+        if not 0 <= length <= MAX_BODY:
+            self.close_connection = True
+            return self._send(413 if length > MAX_BODY else 400, "bad request body")
+        body = self.rfile.read(length).decode(errors="replace")
+        if not self._local_only():
+            return
+        form = {k: v[0] for k, v in parse_qs(body).items()}
         action = self.path.strip("/")
         try:
             if action in ACTIONS:
                 set_status(int(form["id"]), ACTIONS[action])
             elif action == "update":
                 update(int(form["id"]), form["text"].strip(), agent="dashboard")
-            elif action == "delete-repo":
-                delete_repo(form["repo"])
-            elif action == "export":
-                export(form["repo"])
+            elif action in ("delete-repo", "export"):
+                repos = {r for (r,) in db().execute("SELECT DISTINCT repo FROM memories")}
+                if form["repo"] not in repos:  # never write AGENTS.md into an arbitrary directory
+                    raise ValueError("unknown repo")
+                (delete_repo if action == "delete-repo" else export)(form["repo"])
+            else:
+                return self._send(404, "unknown action")
         except (ValueError, KeyError) as e:
             return self._send(400, esc(e))
+        except Exception as e:  # e.g. the repo folder moved, or AGENTS.md is read-only
+            return self._send(500, f"{type(e).__name__}: {esc(e)}")
         self.send_response(303)
         self.send_header("Location", "/")
         self.end_headers()

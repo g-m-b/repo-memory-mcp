@@ -37,21 +37,32 @@ def import_files(repo):
     return n
 
 
+def _one_line(text):
+    """Memory text is agent-written: keep it to one bullet and never let it fake our markers."""
+    return re.sub(r"\s+", " ", text).replace("<!--", "<!-").strip()
+
+
 def export(repo):
     """AGENTS.md (Copilot, Cursor, Codex, VS Code) gets the rules plus memories, as a fallback when
     MCP is off. CLAUDE.md (Claude Code) and copilot-instructions.md (if present) get only the rules.
-    Only the marked repomem block is rewritten, so re-running is safe."""
+    Only the marked repomem block is rewritten, so re-running is safe; the rest of each file is kept
+    byte-for-byte, even if it isn't valid UTF-8."""
     refresh(repo)
-    rows = [m for m in recall(repo) if m["status"] == "active"]
+    rows = [m for m in recall(repo, limit=None) if m["status"] == "active"]
     mems = ["", "### Current memories (snapshot; recall_memory is authoritative)"] + [
-        f"- [{m['kind']}] {m['text']}" + (f" ({', '.join(m['anchors'])})" if m["anchors"] else "") for m in rows]
+        f"- [{m['kind']}] {_one_line(m['text'])}" + (f" ({_one_line(', '.join(m['anchors']))})" if m["anchors"] else "")
+        for m in rows]
     targets = {"AGENTS.md": AGENT_RULES + "\n".join(mems), "CLAUDE.md": AGENT_RULES}
     if (Path(repo) / ".github/copilot-instructions.md").exists():
         targets[".github/copilot-instructions.md"] = AGENT_RULES
     for name, block in targets.items():
         p = Path(repo) / name
         body = f"{MARK_START}\n{block}\n{MARK_END}"
-        old = p.read_text() if p.exists() else ""
-        new = _BLOCK.sub(lambda _: body, old) if MARK_START in old else old + ("\n\n" if old else "") + body + "\n"
-        p.write_text(new)
+        old = p.read_text(encoding="utf-8", errors="surrogateescape") if p.exists() else ""
+        if _BLOCK.search(old):
+            new = _BLOCK.sub(lambda _: body, old, count=1)
+        else:  # no block yet, or a user deleted the end marker: drop any orphan start marker, append
+            old = old.replace(MARK_START, "").rstrip("\n")
+            new = old + ("\n\n" if old else "") + body + "\n"
+        p.write_text(new, encoding="utf-8", errors="surrogateescape")
     return len(rows)

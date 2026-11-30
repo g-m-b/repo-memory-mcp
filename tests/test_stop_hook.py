@@ -44,4 +44,28 @@ assert hook("s3", transcriptPath=copilot_saved) is None, "Copilot already called
 assert hook("s4", transcript_path=claude_saved) is None, "Claude already called remember_memory -> pass"
 assert hook("s5", cwd=tmp, transcript_path=recall_only) is None, "untracked repo -> pass"
 print("✓ stop hook: blocks once per session, skips sessions that already saved, untracked repos and re-entry")
+
+# judge regressions
+evil = "../../" + str(tmp.relative_to("/")) + "/escaped"
+assert hook(evil, transcript_path=recall_only)["decision"] == "block"
+assert not (tmp / "escaped").exists(), "session id must not be usable as a path"
+renamed = transcript("renamed.jsonl", {"message": {"content": [
+    {"type": "tool_use", "id": "t", "name": "mcp__memory__update_memory", "input": {}}]}})
+assert hook("s6", transcript_path=renamed) is None, "server registered under another name still counts as saved"
+pretty = tmp / "pretty.jsonl"
+pretty.write_text(json.dumps({"type": "tool_use", "name": "mcp__repomem__remember_memory", "input": {"t": 1}}, indent=2))
+assert hook("s7", transcript_path=str(pretty)) is None, "multi-line records still count"
+print("✓ stop hook: session ids can't escape the marker dir; any server name and multi-line records detected")
+
+# `claude -p` prints only its last message -> the agent must be told to repeat its answer.
+# Run the hook under a parent process that looks like `claude -p` (argv[0]=claude, has -p).
+ev = json.dumps({"session_id": "s8", "cwd": str(repo), "transcript_path": recall_only})
+out = subprocess.run(["bash", "-c", f'exec -a claude bash -c \'{sys.executable} {HOOK}; true\' x -p'],
+                     input=ev, capture_output=True, text=True).stdout
+assert "repeat your previous complete answer verbatim" in out, out
+ev = json.dumps({"session_id": "s9", "cwd": str(repo), "transcript_path": recall_only})
+out = subprocess.run(["bash", "-c", f'exec -a copilot bash -c \'{sys.executable} {HOOK}; true\' x -p -s'],
+                     input=ev, capture_output=True, text=True).stdout
+assert "one short line" in out, out
+print("✓ stop hook: claude -p gets 'repeat your answer'; Copilot (even -s) gets 'one short line'")
 print("all checks passed")

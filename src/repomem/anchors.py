@@ -64,35 +64,77 @@ def _ts_defs(path, src):
     return walk(root, [])
 
 
-def anchor_hash(repo, anchor):
-    """Hash of the anchored symbol's source (or of the whole file), or None if it no longer resolves."""
+UNPARSED = "?"  # the file exists but doesn't parse right now (e.g. mid-edit): can't tell, check later
+
+
+def resolve_anchor(repo, anchor):
+    """(canonical anchor, hash) or (anchor, None) if it doesn't resolve.
+
+    canonical: repo-relative POSIX path, and the fully qualified symbol, so 'a.py::save',
+    './a.py::User.save' and 'a.py::User.save' all become 'a.py::User.save' (dedup compares these).
+    hash: 'sym:<sha1>' of the symbol's source or 'file:<sha1>' of the whole file; the prefix records
+    HOW it was hashed (see same_code)."""
     rel, _, sym = anchor.partition("::")
-    f = (Path(repo) / rel).resolve()
-    if not f.is_relative_to(Path(repo).resolve()) or not f.is_file():
-        return None
-    src = f.read_bytes()
-    if not sym:
-        return hashlib.sha1(src).hexdigest()
     try:
-        defs = _py_defs(src) if f.suffix == ".py" else _ts_defs(f, src)
-        for qual, body in defs:
-            if qual == sym or qual.endswith("." + sym):
-                return hashlib.sha1(body).hexdigest()
-        return None
-    except SyntaxError:
-        return None
-    except Exception:
-        # ponytail: no tree-sitter, unknown language or grammar download failed (offline) ->
-        # fall back to whole-file hashing; the symbol itself is not validated in that case.
-        return hashlib.sha1(src).hexdigest()
+        root = Path(repo).resolve()
+        f = (root / rel).resolve()
+        if not f.is_relative_to(root) or not f.is_file():
+            return anchor, None
+        src = f.read_bytes()
+    except OSError:  # deleted between checks, unreadable, too-long path...
+        return anchor, None
+    path = f.relative_to(root).as_posix()
+    if not sym:
+        return path, "file:" + hashlib.sha1(src).hexdigest()
+    if f.suffix == ".py":
+        try:
+            defs = list(_py_defs(src))
+        except (SyntaxError, ValueError):  # mid-edit or NUL bytes: unknown, not "gone"
+            return anchor, UNPARSED
+    else:
+        try:
+            defs = list(_ts_defs(f, src))
+        except Exception:
+            # ponytail: no tree-sitter, unknown language or grammar download failed (offline) ->
+            # fall back to whole-file hashing; the symbol itself is not validated in that case.
+            return f"{path}::{sym}", "file:" + hashlib.sha1(src).hexdigest()
+    for qual, body in defs:
+        if qual == sym or qual.endswith("." + sym):
+            return f"{path}::{qual}", "sym:" + hashlib.sha1(body).hexdigest()
+    return anchor, None
+
+
+def anchor_hash(repo, anchor):
+    return resolve_anchor(repo, anchor)[1]
+
+
+def same_code(repo, anchor, old, new):
+    """Compare a stored anchor hash with the current one.
+    True: unchanged. False: changed or gone (-> stale). None: re-pin to `new`.
+    When only the hashing METHOD differs (tree-sitter unavailable when saved, available now, or the
+    reverse) the digests aren't comparable, so stay conservative instead of guessing."""
+    if new is None:
+        return False
+    if new == UNPARSED:  # a half-written file must not stale every memory in it: keep the pin
+        return True
+    old_kind, _, old_hex = old.rpartition(":")
+    new_kind, _, new_hex = new.rpartition(":")
+    if not old_kind or old_kind == new_kind:
+        return old_hex == new_hex  # unprefixed hashes from older versions compare by digest
+    if old_kind == "file":  # grammar became available: re-pin only if the file is byte-identical
+        now = anchor_hash(repo, anchor.partition("::")[0])
+        return None if now and now.rpartition(":")[2] == old_hex else False
+    return True  # symbol pin but the grammar is unavailable now: can't compare, keep the old pin
 
 
 def hash_anchors(repo, anchors):
-    """{anchor: hash} for every anchor; raises ValueError naming the first one that doesn't resolve."""
+    """{canonical anchor: hash}; raises ValueError naming the first anchor that doesn't resolve."""
     hashes = {}
     for a in anchors:
-        h = anchor_hash(repo, a)
+        canonical, h = resolve_anchor(repo, a)
+        if h == UNPARSED:
+            raise ValueError(f"{a!r}: the file doesn't parse right now; anchor it once the syntax is fixed")
         if h is None:
             raise ValueError(f"anchor does not resolve: {a!r} (use 'path' or 'path::Symbol', relative to repo)")
-        hashes[a] = h
+        hashes[canonical] = h
     return hashes

@@ -168,7 +168,7 @@ Environment variables: `REPOMEM_DB` (default `~/.repomem/mem.db`) and `REPOMEM_R
 - Counts of active, stale and rejected memories, plus instant search and a status filter.
 - Per memory: **confirm**, **reject**, **delete** and **edit**. Edits are attributed to `dashboard`.
 - Per repo: **export** to `AGENTS.md` / `CLAUDE.md`, and **delete repo memory**.
-- Binds to `127.0.0.1` only, refuses cross-origin POSTs, and HTML-escapes all memory text.
+- Binds to `127.0.0.1` and answers only requests addressed to `127.0.0.1`/`localhost` (which blocks DNS rebinding), refuses cross-origin POSTs, exports only to repos it already tracks, and HTML-escapes all memory text.
 
 ![Dashboard: memory #12 is anchored to the JSX symbol `web/src/App.jsx::useTheme`; #10 was written by Copilot and extended by Claude](docs/screenshots/06-dashboard.png)
 
@@ -221,6 +221,25 @@ The screenshot at the top of this page: Claude recalls #10 (written by Copilot),
 
 ---
 
+## Code review: LLM as judge
+
+The codebase was reviewed by two independent LLM judges from different vendors, **Claude Code** and **GitHub Copilot CLI**. Both used the same rubric (correctness, README vs. behaviour, security, concurrency, robustness, tests), read-only, with every finding requiring a concrete failure scenario. Each finding was verified with a reproducing test before it was fixed, and the judges then re-checked the fixes:
+
+| Round | Judges reported | Outcome |
+|---|---|---|
+| 1 | 26 findings | All verified. 25 fixed, nearly all with a regression test; 1 (two agents rewriting the *same* memory at once) deferred and documented below |
+| 2 | Both: 24/26 fixed (the rest: the deferred item, plus a cross-repo dashboard that is by design). 11 new findings, several in the round-1 fixes themselves | 10 fixed, 1 deferred |
+| 3 | Both: 10/11 fixed (the 11th is the deferred item). 4 new findings | 3 fixed, 1 rejected after checking the real database |
+
+Highlights:
+- The server's own instructions named tools that didn't exist.
+- Dedup and export silently stopped at 50 memories.
+- The dashboard could be reached by DNS rebinding.
+- A mid-edit syntax error marked every memory in the file stale.
+- Concurrent saves from several agents could lose anchors.
+
+During live verification a further bug turned up that neither judge reported: tool errors reached agents only as "Error executing tool". Messages like "no memory #9 in this repo" are now delivered to the agent.
+
 ## Project layout
 
 ```
@@ -238,6 +257,7 @@ tests/
   test_core.py        behaviour checks (plain asserts, no framework)
   test_e2e_mcp.py     starts `repomem serve` over stdio and drives it with the real MCP client
   test_stop_hook.py   runs the Stop hook against fake Claude/Copilot transcripts
+  test_dashboard.py   dashboard security: escaping, Host/Origin checks, bad bodies, error pages
 docs/screenshots/     screenshots of the test runs above
 pyproject.toml        package metadata, dependencies, `repomem` entry point
 ```
@@ -250,6 +270,8 @@ pyproject.toml        package metadata, dependencies, `repomem` entry point
 - **The Stop hook costs one extra turn** in sessions that learned something but didn't save it (that turn is the point). `claude -p` detection reads the parent process's arguments.
 - **Agent-written facts can be wrong.** Attribution, anchors, stale flags and the dashboard review queue are the safeguards. Agents are told to verify before trusting a memory.
 - **Local, single-user.** There's no auth or remote server yet.
+- **Two agents rewriting the same memory at the same moment:** the last `update_memory` wins. Every other write is serialized; this one would need a version check in the tool API.
+- **The Stop hook counts any `remember_memory`/`update_memory` call as "saved",** even one the server refused. The refusal already tells the agent what to do next.
 
 ## Roadmap
 

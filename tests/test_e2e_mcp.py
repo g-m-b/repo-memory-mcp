@@ -20,6 +20,12 @@ async def main():
         got = (await s.call_tool("recall_memory", {"query": "where are the mcp tools"})).content[0].text
         print("recall_memory   ->", got.replace("\n", " ")[:160], "...")
         assert saved == "saved" and "serve()" in got
+        # anticipated failures must reach the agent as readable messages, not "Error executing tool"
+        bad = await s.call_tool("forget_memory", {"id": 999999})
+        assert bad.is_error and "no memory #999999" in bad.content[0].text, bad
+        bad = await s.call_tool("remember_memory", {"text": "x", "kind": "gotcha", "anchors": ["nope.py::f"]})
+        assert bad.is_error and "does not resolve" in bad.content[0].text, bad
+        print("errors seen by agent ->", bad.content[0].text[:70])
     print("✓ MCP stdio round trip passed")
 
 
