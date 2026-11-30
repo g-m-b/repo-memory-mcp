@@ -73,7 +73,7 @@ Tree-sitter grammars come from [`tree-sitter-language-pack`](https://pypi.org/pr
 git clone https://github.com/g-m-b/repo-memory-mcp.git
 cd repo-memory-mcp
 python3 -m venv .venv && .venv/bin/pip install -e .     # installs the `repomem` command into .venv/bin
-.venv/bin/python tests/test_core.py && .venv/bin/python tests/test_e2e_mcp.py
+for t in tests/test_*.py; do .venv/bin/python $t || break; done
 ```
 
 Below, `REPOMEM` stands for the absolute path of your clone, for example `~/repo-memory-mcp`. The server command is `REPOMEM/.venv/bin/repomem serve`.
@@ -118,7 +118,13 @@ Re-run it any time. It only rewrites its own `<!-- repomem:start/end -->` block.
 
 ### Stop hook: make agents save what they learned
 
-`hooks/stop_save.py` blocks an agent's **first** stop in a repo repomem tracks and tells it to save or merge new findings. Its second stop goes through, so it can't loop. Repos repomem doesn't track are left alone.
+`hooks/stop_save.py` blocks an agent's **first** stop in a repo repomem tracks and tells it to save or merge new findings. Its second stop goes through, so it can't loop.
+
+It stays out of the way when it has nothing to do, and never costs you your answer:
+- **Already saved:** if the agent called `remember_memory` or `update_memory` this session, it finishes normally. The hook reads the transcript the agent passes in and counts real tool calls only, not the list of available tools.
+- **Untracked repo:** repos repomem doesn't track are left alone.
+- **`claude -p`** prints only the final message, so the agent is told to repeat its answer verbatim after saving. Your script gets the answer, not "memory is up to date".
+- **Interactive sessions, and Copilot CLI in every mode** (`-p` and `-s` print every message): the agent ends with one short line ("Memory already up to date." or what it saved). Without that, Copilot would print `No response was returned`.
 
 **Claude Code**, in `~/.claude/settings.json`:
 ```json
@@ -226,6 +232,7 @@ hooks/
 tests/
   test_core.py        behaviour checks (plain asserts, no framework)
   test_e2e_mcp.py     starts `repomem serve` over stdio and drives it with the real MCP client
+  test_stop_hook.py   runs the Stop hook against fake Claude/Copilot transcripts
 docs/screenshots/     screenshots of the test runs above
 pyproject.toml        package metadata, dependencies, `repomem` entry point
 ```
@@ -235,7 +242,7 @@ pyproject.toml        package metadata, dependencies, `repomem` entry point
 - **Tree-sitter grammars download on first use.** Offline, or for languages without a grammar, anchors fall back to file level.
 - **Unqualified names match the first definition in the file.** Use `Class.method` when names repeat.
 - **Recall is keyword-ranked**, not semantic. That's been enough so far; embeddings can come later if recall starts missing things.
-- **The Stop hook fires once per session** even if the agent already saved, which costs one extra turn.
+- **The Stop hook costs one extra turn** in sessions that learned something but didn't save it (that turn is the point). `claude -p` detection reads the parent process's arguments.
 - **Agent-written facts can be wrong.** Attribution, anchors, stale flags and the dashboard review queue are the safeguards. Agents are told to verify before trusting a memory.
 - **Local, single-user.** There's no auth or remote server yet.
 
