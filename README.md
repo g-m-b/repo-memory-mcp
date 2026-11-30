@@ -170,7 +170,7 @@ Environment variables: `REPOMEM_DB` (default `~/.repomem/mem.db`) and `REPOMEM_R
 - Per repo: **export** to `AGENTS.md` / `CLAUDE.md`, and **delete repo memory**.
 - Binds to `127.0.0.1` only, refuses cross-origin POSTs, and HTML-escapes all memory text.
 
-![Dashboard](docs/screenshots/06-dashboard.png)
+![Dashboard: memory #12 is anchored to the JSX symbol `web/src/App.jsx::useTheme`; #10 was written by Copilot and extended by Claude](docs/screenshots/06-dashboard.png)
 
 ---
 
@@ -178,7 +178,7 @@ Environment variables: `REPOMEM_DB` (default `~/.repomem/mem.db`) and `REPOMEM_R
 
 The data below comes from real runs on a public project, [`jobtrail`](https://github.com/g-m-b/jobtrail): a FastAPI and React app with about 10 Python files.
 
-### Unit and MCP end-to-end tests
+### Unit, Stop-hook and MCP end-to-end tests
 ![Tests](docs/screenshots/01-tests.png)
 
 ### 1. Claude Code learns the repo once
@@ -206,6 +206,11 @@ Copilot added its `cli.py` finding to memory #2 (originally Claude's). The autho
 
 ### 5. Claude checks and extends Copilot's memory
 The screenshot at the top of this page: Claude recalls #10 (written by Copilot), checks it against `providers.py`, finds two missing facts and merges them with `update_memory`.
+
+### 6. The Stop hook never costs you the answer in scripted runs
+`copilot -s` keeps the answer and ends with one line, with no `No response was returned`. `claude -p` prints only the last message, so after the hook the agent repeats its answer verbatim. Below are both real runs, with each session's event log showing the hook blocking.
+
+![Stop hook in headless runs](docs/screenshots/07-stop-hook-headless.png)
 
 ### Summary
 
