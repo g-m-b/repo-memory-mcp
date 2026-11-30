@@ -223,3 +223,7 @@ docs/screenshots/     screenshots of the test runs above
 - Cross-repo memories (service A calls service B's API)
 - Mining past session transcripts for memories
 - Semantic recall when keyword recall misses
+
+## License
+
+[MIT](LICENSE)
