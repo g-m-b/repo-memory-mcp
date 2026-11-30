@@ -21,7 +21,7 @@ Those facts are expensive to rediscover and cheap to store. Today they stay lock
 | | |
 |---|---|
 | **Vendor-neutral** | Plain MCP over stdio. Tested with Claude Code and GitHub Copilot CLI; works with VS Code Copilot Chat, Cursor and any other MCP client. |
-| **Code-anchored** | Each memory points at `path` or `path.py::Symbol`, and a content hash is stored for each anchor. |
+| **Code-anchored** | Each memory points at `path` or `path::Symbol` (Python, TypeScript/JS/JSX, Go, Rust, Java, Kotlin, C#, C/C++, Ruby, PHP, …), and a content hash is stored for each anchor. |
 | **Self-invalidating** | If the anchored function changes, the memory is marked **stale** and agents are told to check it again. A stale memory is never served as fact. |
 | **Attributed** | Each memory records which agent wrote it and every agent that edited it (`claude-code + copilot-cli`). |
 | **Deduplicated** | An agent that tries to add a near-copy for the same symbol is told to **merge** into the existing memory with `update_memory`. |
@@ -51,7 +51,19 @@ flowchart LR
    - `repomem.py export` writes a short rules block into `AGENTS.md` and `CLAUDE.md`, which agents read on their own. Agents then call `recall_memory` with no prompting.
    - A **Stop hook** stops an agent from finishing once and asks it to save or merge what it learned. It works for both Claude Code and Copilot CLI.
 
-Symbol-level anchors use Python's `ast`. Other languages anchor at file level for now (see [Roadmap](#roadmap)).
+### Symbol anchors
+
+`path::Symbol` hashes **only that definition's source**, so an edit elsewhere in the file leaves the memory active. Qualify a method with its class, impl or receiver type: `Class.method`. An anchor matches when the definition's qualified name equals it or ends with `.Symbol`.
+
+| Language | Parser | Example anchor |
+|---|---|---|
+| Python | stdlib `ast` (no download) | `app/models.py::User.save` |
+| TypeScript / JavaScript / JSX / TSX | tree-sitter | `src/api.ts::Client.get`, `web/App.jsx::useTheme` (arrow functions included) |
+| Go | tree-sitter | `pkg/server.go::Server.Run` (qualified by receiver) |
+| Rust | tree-sitter | `src/lib.rs::Store.get` (qualified by `impl`) |
+| Java, Kotlin, C#, C/C++, Ruby, PHP, Swift, … | tree-sitter | `Foo.java::Foo.bar` |
+
+Tree-sitter grammars come from [`tree-sitter-language-pack`](https://pypi.org/project/tree-sitter-language-pack/). Each grammar downloads on first use and is cached. If tree-sitter isn't installed, the language is unknown, or you're offline, repomem falls back to hashing the whole file, so it still works but staleness is file-level and the symbol name isn't checked.
 
 ---
 
@@ -127,7 +139,7 @@ Re-run it any time. It only rewrites its own `<!-- repomem:start/end -->` block.
 | Tool | Purpose |
 |---|---|
 | `recall_memory(query="")` | Search this repo's memory. Results are ranked by how many query words match. With an empty query, or no matches, you get the repo brief. Stale memories are labelled. |
-| `remember_memory(text, kind, anchors, distinct=false)` | Save a fact. `kind` is one of `convention`, `gotcha`, `architecture` or `location`. `anchors` look like `path` or `path.py::Symbol`, and are checked to exist inside the repo. If memories already exist for the same symbol, nothing is saved and they're returned for merging. |
+| `remember_memory(text, kind, anchors, distinct=false)` | Save a fact. `kind` is one of `convention`, `gotcha`, `architecture` or `location`. `anchors` look like `path` or `path::Symbol` in any supported language, and are checked to exist inside the repo. If memories already exist for the same symbol, nothing is saved and they're returned for merging. |
 | `update_memory(id, text, anchors=None)` | Extend or correct a memory. Re-pins it to the current code and records the editor. |
 | `confirm_memory(id)` | Mark a stale memory as still true after checking it. |
 | `forget_memory(id)` | Reject a wrong or obsolete memory. |
@@ -210,7 +222,8 @@ docs/screenshots/     screenshots of the test runs above
 
 ## Limitations
 
-- **Symbol anchors are Python-only.** Other languages anchor at file level, so any edit to the file marks their memories stale.
+- **Tree-sitter grammars download on first use.** Offline, or for languages without a grammar, anchors fall back to file level.
+- **Unqualified names match the first definition in the file.** Use `Class.method` when names repeat.
 - **Recall is keyword-ranked**, not semantic. That's been enough so far; embeddings can come later if recall starts missing things.
 - **The Stop hook fires once per session** even if the agent already saved, which costs one extra turn.
 - **Agent-written facts can be wrong.** Attribution, anchors, stale flags and the dashboard review queue are the safeguards. Agents are told to verify before trusting a memory.
@@ -218,7 +231,6 @@ docs/screenshots/     screenshots of the test runs above
 
 ## Roadmap
 
-- tree-sitter anchors for TypeScript, Go and Java
 - Remote HTTP transport with auth, for team-shared memory
 - Cross-repo memories (service A calls service B's API)
 - Mining past session transcripts for memories

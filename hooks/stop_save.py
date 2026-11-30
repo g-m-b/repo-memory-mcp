@@ -11,7 +11,7 @@ from pathlib import Path
 
 DB = Path(os.environ.get("REPOMEM_DB", Path.home() / ".repomem" / "mem.db"))
 REASON = ("Before finishing: if you found anything non-obvious about this repo that recall_memory did not "
-          "already say, save it with repomem remember_memory (anchored to path.py::Symbol) or merge it into "
+          "already say, save it with repomem remember_memory (anchored to path::Symbol, e.g. src/api.ts::Client.get) or merge it into "
           "the closest memory with update_memory. If memory already covered everything, just finish.")
 
 try:

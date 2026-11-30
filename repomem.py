@@ -42,28 +42,79 @@ def head_sha(repo):
         return None
 
 
+def _py_defs(src):
+    """(qualified name, source) of every class/function, via stdlib ast (no grammar download)."""
+    text = src.decode(errors="replace")
+    def walk(node, quals):
+        for n in ast.iter_child_nodes(node):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                yield ".".join(quals + [n.name]), ast.get_source_segment(text, n).encode()
+                yield from walk(n, quals + [n.name])
+            else:
+                yield from walk(n, quals)
+    return walk(ast.parse(text), [])
+
+
+# Definition-like tree-sitter node types across grammars (functions, methods, classes, structs,
+# traits, interfaces, type specs, `const f = () => …`). Parameters/JSX/imports also carry names: skip.
+_DEF = re.compile(r"(declaration|definition|variable_declarator|_item|_spec|specifier|"
+                  r"^class$|^method$|^module$|^singleton_method$|^object$)")
+_SKIP = re.compile(r"(parameter|argument|jsx|import|^field_declaration$|^variable_declaration$|"
+                   r"lexical_declaration|property_declaration)")
+
+
+def _ts_name(n):
+    nm = n.child_by_field_name("name")
+    if nm is not None:  # identifiers only: skips destructuring like `const [a, b] = …`
+        return nm.text.decode() if nm.type.endswith(("identifier", "constant", "name")) else None
+    d = n.child_by_field_name("declarator")  # C/C++: function_definition -> declarator chain
+    while d is not None:
+        if d.type.endswith("identifier"):
+            return d.text.decode().split("::")[-1]
+        d = d.child_by_field_name("declarator") or d.child_by_field_name("name")
+    for c in n.named_children:  # Kotlin & co: name is a plain identifier child
+        if c.type in ("simple_identifier", "type_identifier", "identifier"):
+            return c.text.decode()
+
+
+def _ts_defs(path, src):
+    """(qualified name, source) of every definition, via tree-sitter. Raises if unavailable."""
+    import tree_sitter_language_pack as tslp
+    root = tslp.get_parser(tslp.detect_language_from_path(str(path))).parse(src).root_node
+    def walk(n, quals):
+        nm = _ts_name(n) if _DEF.search(n.type) and not _SKIP.search(n.type) else None
+        rec = n.child_by_field_name("receiver") if n.type == "method_declaration" else None
+        if nm and rec is not None:  # Go: func (s *S[T]) Get() -> S.Get
+            nm = re.findall(r"\w+", re.sub(r"\[.*?\]", "", rec.text.decode()))[-1] + "." + nm
+        if nm:
+            yield ".".join(quals + [nm]), n.text
+        for c in n.children:
+            yield from walk(c, quals + [nm] if nm else quals)
+    return walk(root, [])
+
+
 def anchor_hash(repo, anchor):
-    """Anchor = 'path' or 'path::Symbol'. Returns hash of the file, or of the symbol's source
-    for .py files, or None if the anchor no longer resolves."""
+    """Anchor = 'path' or 'path::Symbol' ('Symbol' may be qualified: 'Class.method').
+    Returns a hash of the symbol's source (or of the whole file), or None if it no longer resolves."""
     rel, _, sym = anchor.partition("::")
     f = (Path(repo) / rel).resolve()
     if not f.is_relative_to(Path(repo).resolve()) or not f.is_file():
         return None
     src = f.read_bytes()
-    if sym and f.suffix == ".py":
-        # ponytail: symbol-level hashing is Python-only (stdlib ast); other languages hash the
-        # whole file. Swap in tree-sitter-language-pack when that's too coarse.
-        text = src.decode(errors="replace")
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            return None
-        name = sym.split(".")[-1]
-        for n in ast.walk(tree):
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.name == name:
-                return hashlib.sha1(ast.get_source_segment(text, n).encode()).hexdigest()
+    if not sym:
+        return hashlib.sha1(src).hexdigest()
+    try:
+        defs = _py_defs(src) if f.suffix == ".py" else _ts_defs(f, src)
+        for qual, body in defs:
+            if qual == sym or qual.endswith("." + sym):
+                return hashlib.sha1(body).hexdigest()
         return None
-    return hashlib.sha1(src).hexdigest()
+    except SyntaxError:
+        return None
+    except Exception:
+        # ponytail: no tree-sitter, unknown language or grammar download failed (offline) ->
+        # fall back to whole-file hashing; the symbol itself is not validated in that case.
+        return hashlib.sha1(src).hexdigest()
 
 
 def norm(text):
@@ -176,7 +227,7 @@ def import_files(repo):
 AGENT_RULES = """## Shared repo memory (repomem)
 This repo has a shared memory, written by other coding agents, served by the `repomem` MCP server.
 - At the START of every task, call `recall_memory` (with a few keywords) BEFORE exploring the code.
-- When you learn something non-obvious and durable, call `remember_memory`, anchored to `path.py::Symbol`.
+- When you learn something non-obvious and durable, call `remember_memory`, anchored to `path::Symbol` (e.g. `src/api.ts::Client.get`).
 - If a recalled memory is incomplete or wrong, fix it with `update_memory(id, text)` instead of adding a new one.
 - Stale memories had their code change: verify them, then `confirm_memory` or `forget_memory`.
 - BEFORE your final answer (even for read-only questions): if you found anything non-obvious that the
@@ -236,7 +287,8 @@ def serve():
     def remember_memory(text: str, kind: str, anchors: list[str], ctx: Context, distinct: bool = False) -> str:
         """Save one non-obvious, durable fact about this repo for all future agents.
         kind: convention | gotcha | architecture | location.
-        anchors: code it is about, as 'relative/path' or 'relative/path.py::FunctionOrClass'.
+        anchors: code it is about, as 'relative/path' or 'relative/path::Symbol' in any language
+        (qualify methods: 'app/models.py::User.save', 'src/api.ts::Client.get', 'pkg/s.go::Server.Run').
         Anchor everything you can: anchored memories are auto-flagged stale when the code changes.
         If memories already exist for the same symbol this returns them unsaved: extend one with
         update_memory, or pass distinct=true only if your fact is genuinely separate."""

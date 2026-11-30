@@ -52,4 +52,36 @@ print("✓ import from AGENTS.md; export rules to AGENTS.md + CLAUDE.md; idempot
 assert r.recall(repo, "why does pay triple amounts zzz")[0]["text"].startswith("pay() triples")
 assert len(r.recall(repo, "zzz nothing matches")) == 3  # falls back to brief
 print("✓ natural multi-word recall ranks by matches; no match falls back to repo brief")
+
+# qualified names disambiguate same-named methods (Python, stdlib ast)
+(Path(repo) / "two.py").write_text("class A:\n    def get(self): return 1\nclass B:\n    def get(self): return 2\n")
+ha, hb = r.anchor_hash(repo, "two.py::A.get"), r.anchor_hash(repo, "two.py::B.get")
+(Path(repo) / "two.py").write_text("class A:\n    def get(self): return 1\nclass B:\n    def get(self): return 99\n")
+assert ha and ha == r.anchor_hash(repo, "two.py::A.get") and hb != r.anchor_hash(repo, "two.py::B.get")
+print("✓ qualified anchors (A.get vs B.get) track the right method")
+
+# tree-sitter anchors for other languages: a symbol edit stales only that symbol; typos are rejected
+try:
+    import tree_sitter_language_pack  # noqa: F401
+except ImportError:
+    print("- skipped tree-sitter checks (pip install tree-sitter-language-pack)")
+else:
+    cases = {  # file, before, after (only `target` changes), target, untouched sibling
+        "svc.ts": ("export class Svc {\n  get(id: string) { return id }\n  put() { return 1 }\n}\nexport const useX = () => 1\n",
+                   "export class Svc {\n  get(id: string) { return id.trim() }\n  put() { return 1 }\n}\nexport const useX = () => 1\n",
+                   "Svc.get", "useX"),
+        "main.go": ("package m\ntype S struct{}\nfunc (s *S) Get() int { return 1 }\nfunc Run() {}\n",
+                    "package m\ntype S struct{}\nfunc (s *S) Get() int { return 2 }\nfunc Run() {}\n", "S.Get", "Run"),
+        "lib.rs": ("struct S;\nimpl S { fn get(&self) -> i32 { 1 } }\nfn run() {}\n",
+                   "struct S;\nimpl S { fn get(&self) -> i32 { 2 } }\nfn run() {}\n", "S.get", "run"),
+    }
+    for fname, (before, after, target, other) in cases.items():
+        (Path(repo) / fname).write_text(before)
+        t0, o0 = r.anchor_hash(repo, f"{fname}::{target}"), r.anchor_hash(repo, f"{fname}::{other}")
+        assert t0 and o0 and t0 != o0, (fname, "symbols should hash individually")
+        assert r.anchor_hash(repo, f"{fname}::NoSuchThing") is None, (fname, "typo must not resolve")
+        (Path(repo) / fname).write_text(after)
+        assert r.anchor_hash(repo, f"{fname}::{target}") != t0, (fname, "edited symbol must change")
+        assert r.anchor_hash(repo, f"{fname}::{other}") == o0, (fname, "sibling must stay stable")
+    print("✓ tree-sitter anchors (TypeScript, Go, Rust): per-symbol staleness, typos rejected")
 print("all checks passed")
